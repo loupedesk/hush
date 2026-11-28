@@ -1,3 +1,4 @@
+import os
 """Self-check for the mute/unmute edge logic. Run: .venv\\Scripts\\python test_hush.py"""
 import hush
 
@@ -129,4 +130,17 @@ assert not hush.signed("v1.6.0", b"zip", tsig, hello=(tn, 65537))  # an old sign
 assert not hush.signed("v1.7.0", b"zap", tsig, hello=(tn, 65537))
 assert not hush.signed("v1.7.0", b"zip", tsig)  # not the release key
 assert hush.HELLO_N.bit_length() == 2048
+# LOUPE took Hush in: only a live LOUPE.exe counts, so a crashed LOUPE never keeps Hush off
+if hush.WIN:
+    hush.LOUPE_FILE = Path(tempfile.mkdtemp()) / "loupe.json"
+    assert not hush.loupe_owns()  # no file
+    hush.LOUPE_FILE.write_text("not json")
+    assert not hush.loupe_owns()
+    hush.LOUPE_FILE.write_text(json.dumps({"pid": os.getpid()}))
+    assert not hush.loupe_owns()  # alive, but python, not LOUPE
+    import psutil
+    real = psutil.Process
+    psutil.Process = lambda pid: type("P", (), {"name": lambda self: "LOUPE.exe"})()
+    assert hush.loupe_owns()
+    psutil.Process = real
 print("ok")
