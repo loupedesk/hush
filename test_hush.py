@@ -121,4 +121,12 @@ hush.headless_commands(st, se, iter(["pause", "quiet on ", "bogus", "quit", "res
 assert st["paused"] and st["tick"] and se["quiet_mute"] and json.loads(hush.SETTINGS_FILE.read_text())["quiet_mute"]
 hush.headless_commands(st, se, iter(["resume", "quiet off"]))  # EOF ends it too
 assert not st["paused"] and not se["quiet_mute"]
+# Windows Hello key: RSA PKCS#1 v1.5 SHA-256 (a 1024-bit test key made with node crypto.sign), and the real key's size
+tn = int("d6228b01be66538387325d55e0bb4b134888ce985a39a0670c9a363bdebf9071fc3ade26930cd039047b606c74d48877e1b7ac0974150e35eae77e96fd174b8917632895eda86439b5ca1023942d6472eb46822674a0bd2b38da2fb3fbcb50123d2dbd96e4caf4a251353c014f20953548c066c6b7e7c72241315e4aff850a8f", 16)
+tsig = "UkziZ8hFjJzDPvZDnN7T7EBPdSKghs1UuWq+qNBRIS9xpj8I37Gknoj6FutBlOcv1pkSA3yh73fyDmJQ41AfeYIb3OqHzcZ1livUS5b1zx3n/7w+rt1H8AhoKvdxWCgCDGUIoqBzlhHeDUV3ijRU+6ARS8kps2/eYIEkur23JYs="
+assert hush.signed("v1.7.0", b"zip", tsig, hello=(tn, 65537))
+assert not hush.signed("v1.6.0", b"zip", tsig, hello=(tn, 65537))  # an old signature re-posted as a newer version
+assert not hush.signed("v1.7.0", b"zap", tsig, hello=(tn, 65537))
+assert not hush.signed("v1.7.0", b"zip", tsig)  # not the release key
+assert hush.HELLO_N.bit_length() == 2048
 print("ok")

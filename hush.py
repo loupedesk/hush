@@ -448,10 +448,26 @@ def ed25519_verify(public, msg, sig):
     return _equal(_mul(s, _G), _add(R, _mul(h, A)))
 
 
-def signed(tag, data, sig_b64, key=PUBKEY):
+# Everyday key: RSA-2048 held by Windows Hello in Julian's PC's TPM (scripts/hello-sign.ps1), the same one LOUPE trusts.
+# PKCS#1 v1.5 with SHA-256, checked with pow(); PUBKEY above stays as the recovery key.
+HELLO_N = int("d1d986696315417afdb6fdd6571a511d63bd7e93ac433ee3095ac9264ebf8f65663c068d8705abf2697e43f0ba27e39a6a761a7dba36c4dd8e7202c20ad8cb9791e38fd586b3070f0a5aae1f1324138d1743e76130a57e6463836bd7b436b737b1a831a27c5fa2db511133e8da83265bb68c64803766cff46ff888eeed5da48dbf6935e0c7b384f35e67d65676ad0dc95de53eb4671e23f4b92df11c10d9f229b1dee591badaeda21fa92ab6a7acd40333d5f846cf0b54bff9f493cb85a08dfb411bf4c43c5fdbca09549237a9d5e30c9337213fb593cdbbd82619a7036922c3e138b9d847a2e96e78a136d021db8236a259ed6594982714fb0d584739c47db7", 16)
+HELLO_E = 65537
+SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")  # DER DigestInfo prefix for SHA-256
+
+
+def rsa_verify(n, e, msg, sig):
+    k = (n.bit_length() + 7) // 8
+    if len(sig) != k or int.from_bytes(sig, "big") >= n: return False
+    em = pow(int.from_bytes(sig, "big"), e, n).to_bytes(k, "big")
+    t = SHA256_INFO + hashlib.sha256(msg).digest()
+    return em == b"\x00\x01" + b"\xff" * (k - 3 - len(t)) + b"\x00" + t
+
+
+def signed(tag, data, sig_b64, key=PUBKEY, hello=(HELLO_N, HELLO_E)):
     try: sig = base64.b64decode(sig_b64.strip(), validate=True)
     except ValueError: return False
-    return ed25519_verify(key, f"Hush {tag.lstrip('v')} {hashlib.sha256(data).hexdigest()}\n".encode(), sig)
+    msg = f"Hush {tag.lstrip('v')} {hashlib.sha256(data).hexdigest()}\n".encode()
+    return ed25519_verify(key, msg, sig) if len(sig) == 64 else rsa_verify(*hello, msg, sig)
 
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if WIN else None

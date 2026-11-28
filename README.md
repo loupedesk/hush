@@ -49,9 +49,9 @@ Hush checks GitHub for a new release at startup and once a day, and installs it 
 1. Bump `VERSION` in `hush.py`, commit and push.
 2. `.venv\Scripts\python scripts/build.py` builds `dist\Hush.exe` for that version (or run `install.ps1`, which builds and installs it).
 3. `gh release create v<version> --generate-notes`.
-4. `node scripts/sign-release.js --upload` zips the tag, signs the zip and the exe, and uploads `hush-v<version>.zip`, `hush-v<version>.exe` and their `.sig` files. Installs refuse an update without them.
+4. `node scripts/sign-release.js --upload` zips the tag, signs the zip and the exe, and uploads `hush-v<version>.zip`, `hush-v<version>.exe` and their `.sig` files. Installs refuse an update without them. It signs with Windows Hello: a fingerprint or PIN prompt shows. Approve it only while running your own release.
 
-The key is `~/.release-keys/updates-ed25519.pem` on Julian's PC (or the file `RELEASE_SIGNING_KEY` points to). It never goes in a repo. If it is lost, installed copies can't update again, so keep a backup.
+Installs trust two keys: the Windows Hello key in Julian's PC's TPM (`HELLO_N` in `hush.py`, the same one LOUPE trusts) and the recovery key (`PUBKEY`), a passphrase-locked ed25519 key at `~/.release-keys/updates-ed25519.enc.pem` (or the file `RELEASE_SIGNING_KEY` points to). Neither ever goes in a repo. Copies before 1.6.0 trust only the recovery key, so 1.6.0 itself is signed with it: `node scripts/sign-release.js --upload --recovery`, which asks for the passphrase. Use the recovery key again only if the Hello key is lost. Keep a backup of it: if both are lost, installed copies can't update again.
 
 ## Uninstall
 On Windows: Settings > Installed apps > Hush > Uninstall, or:
