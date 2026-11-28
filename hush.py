@@ -20,7 +20,7 @@ if WIN:
     from pycaw.constants import CLSID_MMDeviceEnumerator
     from pycaw.pycaw import IAudioSessionControl2, IAudioSessionManager2
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 REPO = "loupedesk/hush"
 FROZEN = getattr(sys, "frozen", False)  # the PyInstaller Hush.exe
 APP_DIR = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
@@ -34,6 +34,7 @@ TOKEN_FILE = STATE_DIR / "token.json"
 LOG_FILE = STATE_DIR / "hush.log"
 SETTINGS_FILE = STATE_DIR / "settings.json"
 QUIET_FILE = STATE_DIR / "quiet.json"
+LOUPE_FILE = STATE_DIR / "loupe.json"  # {"pid": n}, written by LOUPE while it runs Hush for you (its Hush row is on)
 HEADLESS = "--headless" in sys.argv  # run by LOUPE: no tray icon, no self-update, no Start with Windows
 
 
@@ -527,6 +528,15 @@ def set_start_with_windows(on):
 
 
 # ---------- headless (LOUPE add-on) ----------
+def loupe_owns():
+    """True while a running LOUPE has taken Hush in, so this tray copy should step aside. Windows only."""
+    if not WIN or HEADLESS: return False
+    try: pid = int(json.loads(LOUPE_FILE.read_text(encoding="utf-8"))["pid"])
+    except (OSError, ValueError, KeyError, TypeError): return False
+    try: return psutil.Process(pid).name().lower() == "loupe.exe"  # a crashed LOUPE leaves the file, not the process
+    except psutil.Error: return False
+
+
 def emit(**msg):
     """One JSON line to LOUPE. A closed pipe means LOUPE is gone; stdin EOF stops us right after."""
     try: print(json.dumps(msg), flush=True)
@@ -569,6 +579,7 @@ def icon_img(on):
 
 
 def main():
+    if loupe_owns(): log("LOUPE runs Hush, standing aside"); return  # one tray icon: LOUPE's
     if not single_instance():
         if HEADLESS: emit(status="standalone"); sys.exit(3)  # another Hush holds the lock: LOUPE leaves it be
         return
@@ -584,9 +595,14 @@ def main():
 
     def loop():
         mic, d = (ClaudeMic() if WIN else MacClaudeMic()), Discord()
-        m, retry_at, last = Muter(d, lambda: settings["quiet_mute"]), 0, None
+        m, retry_at, last, n = Muter(d, lambda: settings["quiet_mute"]), 0, None, 0
         while not state["stop"]:
             state["busy"] = m.talking or m.we_muted  # never restart for an update mid-dictation
+            n += 1
+            if n % 20 == 0 and not state["busy"] and loupe_owns():  # every 5 s, never mid-dictation
+                log("LOUPE took Hush in, handing over")
+                state["handover"] = True
+                break
             try:
                 if state["paused"]:
                     state["status"] = "paused"
@@ -614,6 +630,7 @@ def main():
             time.sleep(POLL)
         try: m.release()
         except Exception: pass
+        if state.get("handover"): icon.stop()  # main returns, the lock goes with the process, LOUPE's copy takes over
 
     loop_thread = threading.Thread(target=loop, daemon=True)
     check_lock = threading.Lock()
