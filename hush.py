@@ -605,7 +605,7 @@ def main():
         loop_thread.start()
         headless_commands(state, settings, sys.stdin or [])  # no stdin (none passed): nothing to control us, so stop
         state["stop"] = True
-        loop_thread.join(timeout=3)  # give back any mute we hold
+        loop_thread.join(timeout=5)  # give back any mute we hold; LOUPE waits 8 s before it kills us
         return
 
     def shutdown():
