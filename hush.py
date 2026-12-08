@@ -8,9 +8,6 @@ import base64, ctypes, ctypes.util, hashlib, io, json, os, shutil, socket, struc
 import urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
-import pystray
-from PIL import Image, ImageDraw
-
 WIN = sys.platform == "win32"
 if WIN:
     import winreg
@@ -20,7 +17,7 @@ if WIN:
     from pycaw.constants import CLSID_MMDeviceEnumerator
     from pycaw.pycaw import IAudioSessionControl2, IAudioSessionManager2
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 REPO = "loupedesk/hush"
 FROZEN = getattr(sys, "frozen", False)  # the PyInstaller Hush.exe
 APP_DIR = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
@@ -35,7 +32,9 @@ LOG_FILE = STATE_DIR / "hush.log"
 SETTINGS_FILE = STATE_DIR / "settings.json"
 QUIET_FILE = STATE_DIR / "quiet.json"
 LOUPE_FILE = STATE_DIR / "loupe.json"  # {"pid": n}, written by LOUPE while it runs Hush for you (its Hush row is on)
+LOCK_FILE = STATE_DIR / "hush.lock"  # macOS: the per-login lock (Windows uses a named mutex)
 HEADLESS = "--headless" in sys.argv  # run by LOUPE: no tray icon, no self-update, no Start with Windows
+# headless needs no pystray or Pillow, so LOUPE runs it on the Mac's own python3 with nothing to install
 
 
 def env(name):
@@ -475,18 +474,30 @@ _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if WIN else None
 _instance = None
 
 
-def single_instance():
-    """Hold a named mutex for this login session. False if another Hush holds it. Windows only; launchd covers macOS."""
+def single_instance(lock_file=None):
+    """Hold the per-login lock: a named mutex on Windows, an flock on macOS (the menu bar app and LOUPE's headless copy
+    can both start). False if another Hush holds it. The OS lets go when the process ends, even after a crash."""
     global _instance
-    if not WIN: return True
-    _instance = _kernel32.CreateMutexW(None, False, "Local\\Hush")
-    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    if WIN:
+        _instance = _kernel32.CreateMutexW(None, False, "Local\\Hush")
+        return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    import fcntl
+    lock_file = lock_file or LOCK_FILE
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    f = open(lock_file, "a+")
+    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: f.close(); return False
+    _instance = f
+    return True
 
 
 def release_instance():
     """Let a restarted copy take over before this one exits."""
     global _instance
-    if _instance: _kernel32.CloseHandle(_instance); _instance = None
+    if not _instance: return
+    if WIN: _kernel32.CloseHandle(_instance)
+    else: _instance.close()
+    _instance = None
 
 
 def installed_housekeeping():
@@ -528,13 +539,22 @@ def set_start_with_windows(on):
 
 
 # ---------- headless (LOUPE add-on) ----------
+def process_name(pid):
+    """Lowercase name of a live process, or "" if there is none."""
+    if WIN:
+        try: return psutil.Process(pid).name().lower()
+        except psutil.Error: return ""
+    buf = ctypes.create_string_buffer(256)  # libproc: no ps to start every 5 s
+    n = ctypes.CDLL(ctypes.util.find_library("proc")).proc_name(ctypes.c_int(pid), buf, ctypes.c_uint32(256))
+    return buf.raw[:n].decode("utf-8", "replace").lower() if n > 0 else ""
+
+
 def loupe_owns():
-    """True while a running LOUPE has taken Hush in, so this tray copy should step aside. Windows only."""
-    if not WIN or HEADLESS: return False
+    """True while a running LOUPE has taken Hush in, so this tray or menu bar copy should step aside."""
+    if HEADLESS: return False
     try: pid = int(json.loads(LOUPE_FILE.read_text(encoding="utf-8"))["pid"])
     except (OSError, ValueError, KeyError, TypeError): return False
-    try: return psutil.Process(pid).name().lower() == "loupe.exe"  # a crashed LOUPE leaves the file, not the process
-    except psutil.Error: return False
+    return process_name(pid) == ("loupe.exe" if WIN else "loupe")  # a crashed LOUPE leaves the file, not the process
 
 
 def emit(**msg):
@@ -558,6 +578,7 @@ def headless_commands(state, settings, lines):
 # ---------- tray ----------
 def _draw_icon(on):
     """Dot with a vertical line through it. Only the colors change: grey while watching, cyan while Hush holds a mute."""
+    from PIL import Image, ImageDraw
     s = 4  # draw at 4x, downsample for smooth edges
     im = Image.new("RGBA", (64 * s, 64 * s), (0, 0, 0, 0))
     dr = ImageDraw.Draw(im)
@@ -571,10 +592,11 @@ def _draw_icon(on):
     return pad
 
 
-ICONS = {True: _draw_icon(True), False: _draw_icon(False)}
+ICONS = {}
 
 
 def icon_img(on):
+    if on not in ICONS: ICONS[on] = _draw_icon(on)
     return ICONS[on]
 
 
@@ -586,7 +608,10 @@ def main():
     if FROZEN and not HEADLESS: installed_housekeeping()
     state = {"paused": False, "status": "starting", "stop": False, "busy": False, "update": "", "tick": True}
     settings = load_settings()
-    icon = None if HEADLESS else pystray.Icon("hush", icon_img(False), "Hush")
+    if HEADLESS: icon = None
+    else:
+        import pystray
+        icon = pystray.Icon("hush", icon_img(False), "Hush")
 
     def notify(msg):
         if not icon: return
