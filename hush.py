@@ -1,6 +1,6 @@
 """Hush: mutes Discord while the Claude app is capturing the mic, unmutes only if it muted.
 
-Signal: Windows, the WASAPI capture session of claude.exe goes ACTIVE while dictating.
+Signal: Windows, the WASAPI capture session of claude.exe (or LOUPE.exe) goes ACTIVE while dictating.
         macOS, the CoreAudio process object of Claude's helper reports running input.
 Action: Discord local RPC (GET/SET_VOICE_SETTINGS), so the real mute state is read first.
 """
@@ -54,6 +54,10 @@ def log(msg):
 
 
 # ---------- signal ----------
+# the Claude app, and LOUPE's own dictation (its audio service runs as LOUPE.exe)
+MIC_APPS = {"claude.exe", "loupe.exe"}
+
+
 class ClaudeMic:
     def __init__(self):
         comtypes.CoInitialize()
@@ -80,7 +84,7 @@ class ClaudeMic:
                 se = mgr.GetSessionEnumerator()
                 for j in range(se.GetCount()):
                     c = se.GetSession(j).QueryInterface(IAudioSessionControl2)
-                    if c.GetState() == 1 and self._name(c.GetProcessId()) == "claude.exe":
+                    if c.GetState() == 1 and self._name(c.GetProcessId()) in MIC_APPS:
                         return True
         except Exception as e:
             log(f"wasapi error {e!r}")
