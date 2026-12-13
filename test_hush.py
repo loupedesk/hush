@@ -143,4 +143,31 @@ if hush.WIN:
     psutil.Process = lambda pid: type("P", (), {"name": lambda self: "LOUPE.exe"})()
     assert hush.loupe_owns()
     psutil.Process = real
+else:  # macOS: the LOUPE app's process is named LOUPE; a dev Electron or this python does not count
+    hush.LOUPE_FILE = Path(tempfile.mkdtemp()) / "loupe.json"
+    assert not hush.loupe_owns()
+    hush.LOUPE_FILE.write_text("not json")
+    assert not hush.loupe_owns()
+    hush.LOUPE_FILE.write_text(json.dumps({"pid": os.getpid()}))
+    assert hush.process_name(os.getpid()).startswith("python") and not hush.loupe_owns()
+    assert hush.process_name(2**22 + 12345) == ""  # no such process
+    real = hush.process_name
+    hush.process_name = lambda pid: "loupe"
+    assert hush.loupe_owns()
+    hush.HEADLESS = True
+    assert not hush.loupe_owns()  # LOUPE's own copy never steps aside from itself
+    hush.HEADLESS, hush.process_name = False, real
+    # per-login lock: one holder at a time, free again once the holder lets go (or exits)
+    import subprocess, sys
+    lock = Path(tempfile.mkdtemp()) / "hush.lock"
+    held_by_other = lambda: subprocess.run([sys.executable, "-c", "import sys, hush; from pathlib import Path; "
+                                            "sys.exit(0 if hush.single_instance(Path(sys.argv[1])) else 3)", str(lock)],
+                                           cwd=str(Path(__file__).resolve().parent)).returncode == 3
+    assert hush.single_instance(lock) and held_by_other()
+    hush.release_instance()
+    assert not held_by_other()
+# headless needs nothing but the standard library, so LOUPE can run it on any python3
+import subprocess, sys
+probe = "import sys; sys.argv.append('--headless'); import hush; assert not {'pystray', 'PIL'} & set(sys.modules), sys.modules.keys()"
+assert subprocess.run([sys.executable, "-c", probe], cwd=str(Path(__file__).resolve().parent)).returncode == 0
 print("ok")
