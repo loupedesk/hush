@@ -17,12 +17,13 @@ if WIN:
     from pycaw.constants import CLSID_MMDeviceEnumerator
     from pycaw.pycaw import IAudioSessionControl2, IAudioSessionManager2
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 REPO = "loupedesk/hush"
 FROZEN = getattr(sys, "frozen", False)  # the PyInstaller Hush.exe
 APP_DIR = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
 UPDATE_EVERY = 24 * 3600
 POLL = 0.25
+WATCH_POLLS = 12  # idle polls between volume checks (3 s)
 RELEASE_POLLS = 2 if WIN else 6  # inactive polls before unmuting; the Mac helper drops input for under a second mid-dictation
 STATE_DIR = Path(os.environ["LOCALAPPDATA"]) / "Hush" if WIN else Path.home() / "Library" / "Application Support" / "Hush"
 KEYS_FILE = STATE_DIR / "keys.json"  # macOS: Discord keys, mode 600, written by install.sh
@@ -31,6 +32,7 @@ TOKEN_FILE = STATE_DIR / "token.json"
 LOG_FILE = STATE_DIR / "hush.log"
 SETTINGS_FILE = STATE_DIR / "settings.json"
 QUIET_FILE = STATE_DIR / "quiet.json"
+NORMAL_FILE = STATE_DIR / "normal.json"  # last non-zero mic volume seen while idle; never deleted, so a stuck 0 can always be undone
 LOUPE_FILE = STATE_DIR / "loupe.json"  # {"pid": n}, written by LOUPE while it runs Hush for you (its Hush row is on)
 LOCK_FILE = STATE_DIR / "hush.lock"  # macOS: the per-login lock (Windows uses a named mutex)
 HEADLESS = "--headless" in sys.argv  # run by LOUPE: no tray icon, no self-update, no Start with Windows
@@ -255,6 +257,16 @@ def restore_volume(d):
     remember_volume(None)
 
 
+def last_normal():
+    try: v = json.loads(NORMAL_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return None
+    return v if isinstance(v, (int, float)) and v > 0 else None
+
+
+def keep_normal(v):
+    if v != last_normal(): STATE_DIR.mkdir(parents=True, exist_ok=True); NORMAL_FILE.write_text(json.dumps(v), encoding="utf-8")
+
+
 # ---------- logic ----------
 class Muter:
     """Edge logic, kept free of I/O so it can be self-checked."""
@@ -262,8 +274,12 @@ class Muter:
     def __init__(self, discord, quiet=lambda: False):
         self.d, self.we_muted, self.talking, self.idle_polls = discord, False, False, 0
         self.quiet, self.saved_volume = quiet, None  # quiet: drop mic volume to 0 instead of muting (no Discord sound)
+        self.watch = 0
 
     def tick(self, mic_active):
+        if not mic_active and not self.talking and not self.we_muted and self.quiet():
+            self.watch += 1
+            if self.watch >= WATCH_POLLS: self.watch = 0; self.heal()
         if mic_active:
             self.idle_polls = 0
             if not self.talking:
@@ -285,6 +301,14 @@ class Muter:
             if self.idle_polls >= RELEASE_POLLS:
                 self.talking = False
                 self.release()
+
+    def heal(self):
+        """Idle with Quiet mute on: remember the normal volume, and give it back if Discord sits at 0 and we hold no mute."""
+        v = self.d.input_volume()
+        if v > 0: keep_normal(v)
+        elif (n := last_normal()) is not None:
+            self.d.set_input_volume(n)
+            log(f"mic volume was stuck at 0, restored {n}")
 
     def release(self):
         if self.we_muted and self.saved_volume is not None:

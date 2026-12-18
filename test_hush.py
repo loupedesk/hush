@@ -48,6 +48,26 @@ d = run_quiet([1, 1, 0, 0]); assert d.calls == [("vol", 0), ("vol", 80)] and not
 # user moves the slider mid-dictation: helper leaves it
 d = run_quiet([1, 1, 0, 0], user_vol={1: 50}); assert d.calls == [("vol", 0)] and d.vol == 50
 
+# stuck at 0 with Quiet mute on and no mute held: restored to the last normal volume, within a few idle polls
+hush.WATCH_POLLS = 2
+mem = {}
+hush.last_normal = lambda: mem.get("v")
+hush.keep_normal = lambda v: mem.__setitem__("v", v)
+d = FakeDiscord(False); m = hush.Muter(d, quiet=lambda: True)
+for _ in range(4): m.tick(0)
+assert mem["v"] == 80 and d.calls == []  # normal volume is remembered, nothing touched
+d.vol = 0
+for _ in range(4): m.tick(0)
+assert d.vol == 80 and d.calls == [("vol", 80)]
+# a quiet mute we hold is never "healed"
+d = FakeDiscord(False); m = hush.Muter(d, quiet=lambda: True); mem.clear()
+for a in [1, 1, 1, 1]: m.tick(a)
+assert d.vol == 0 and m.we_muted and d.calls == [("vol", 0)]
+# Quiet mute off: volume never read or changed
+d = FakeDiscord(False); d.vol = 0; m = hush.Muter(d)
+for _ in range(6): m.tick(0)
+assert d.calls == []
+
 # version compare
 assert hush.vtuple("v1.10.0") > hush.vtuple("1.9.3") and hush.vtuple("v1.1.0") == hush.vtuple("1.1.0")
 
